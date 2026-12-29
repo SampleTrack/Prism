@@ -265,3 +265,44 @@ def mirror_final_keyboard(
         ]
     )
     return InlineKeyboardMarkup(rows)
+
+
+def _add_two_col_url_rows(rows: list[list[InlineKeyboardButton]], links: list[FinalLink]) -> None:
+    current: list[InlineKeyboardButton] = []
+    for link in links:
+        current.append(InlineKeyboardButton(_truncate(link.label, 24), url=link.url))
+        if len(current) == 2:
+            rows.append(current)
+            current = []
+    if current:
+        rows.append(current)
+
+
+def premium_direct_keyboard(
+    *,
+    telegram_links: list[FinalLink],
+    fast_dl_links: list[FinalLink],
+    watch_links: list[FinalLink],
+    quality_actions: list[tuple[int, ActionLink]] | None = None,
+    back_cb: str = "nav:home",
+    back_label: str = "⬅️ Back",
+) -> InlineKeyboardMarkup:
+    """Build direct final-link buttons (max 4 TG, max 4 Fast DL, Watch, and quality buttons) for Premium users."""
+    rows: list[list[InlineKeyboardButton]] = []
+
+    _add_two_col_url_rows(rows, telegram_links[:4])
+    _add_two_col_url_rows(rows, fast_dl_links[:4])
+    _add_two_col_url_rows(rows, watch_links[:2])
+
+    for idx, action in quality_actions or []:
+        rows.append(
+            [InlineKeyboardButton(f"🎞 {action.label}", callback_data=f"act:{idx}")]
+        )
+
+    nav_row: list[InlineKeyboardButton] = []
+    if back_cb != "nav:home":
+        nav_row.append(InlineKeyboardButton(back_label, callback_data=back_cb))
+    nav_row.append(InlineKeyboardButton("🏠 Home", callback_data="nav:home"))
+    rows.append(nav_row)
+
+    return InlineKeyboardMarkup(rows)

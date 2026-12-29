@@ -12,7 +12,13 @@ from bot.handlers.errors import (
     safe_edit_or_send,
 )
 from bot.handlers.start import ABOUT_TEXT, HELP_TEXT, build_home_text, is_admin_user
+from bot.scraper.flow import DirectExtractResult
 from bot.scraper.parser import ActionLink, FinalLink, MovieDetail, MovieItem
+from bot.utils.formatting import (
+    build_premium_action_caption,
+    build_premium_movie_caption,
+    split_movie_actions,
+)
 from bot.utils.keyboards import (
     MOVIES_PER_PAGE,
     back_home_keyboard,
@@ -22,6 +28,7 @@ from bot.utils.keyboards import (
     mirror_final_keyboard,
     movie_detail_keyboard,
     movie_list_keyboard,
+    premium_direct_keyboard,
     upgrade_prompt_keyboard,
 )
 from bot.utils.logger import get_logger
@@ -106,8 +113,38 @@ async def _send_movie_detail(
         },
     )
 
+    status = await UserRepository.get_plan_status(user_id, ctx.config.free_daily_limit)
     caption = _format_movie_caption(detail)
     kb = movie_detail_keyboard(detail.actions, back_cb=back_cb)
+
+    if status.is_premium:
+        primary, quality_actions, watch_online = split_movie_actions(detail.actions)
+        if primary is not None:
+            try:
+                direct = await ctx.scraper.resolve_action_direct(primary.url)
+            except Exception as exc:
+                logger.warning("Premium direct resolve failed for %s: %s", primary.url, exc)
+                direct = DirectExtractResult()
+        else:
+            direct = DirectExtractResult()
+
+        # Merge WATCH ONLINE from movie page into watch_links
+        seen_watch = {w.url for w in direct.watch_links}
+        for w in watch_online:
+            if w.url not in seen_watch and len(direct.watch_links) < 2:
+                direct.watch_links.append(w)
+                seen_watch.add(w.url)
+
+        if direct.telegram_links or direct.fast_dl_links or direct.watch_links:
+            caption = build_premium_movie_caption(detail, direct)
+            kb = premium_direct_keyboard(
+                telegram_links=direct.telegram_links,
+                fast_dl_links=direct.fast_dl_links,
+                watch_links=direct.watch_links,
+                quality_actions=quality_actions,
+                back_cb=back_cb,
+            )
+
     msg = query.message
 
     # If already on a photo message (e.g. Back from mirror links), edit caption in place
@@ -489,6 +526,23 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
                     prefer_caption=True,
                 )
                 return
+
+            if quota.is_premium:
+                direct = await ctx.scraper.resolve_action_direct(action.url)
+                if direct.telegram_links or direct.fast_dl_links or direct.watch_links:
+                    await safe_edit_or_send(
+                        query,
+                        build_premium_action_caption(movie_title, action.label, direct),
+                        reply_markup=premium_direct_keyboard(
+                            telegram_links=direct.telegram_links,
+                            fast_dl_links=direct.fast_dl_links,
+                            watch_links=direct.watch_links,
+                            back_cb="nav:movie",
+                            back_label="⬅️ Back to Movie",
+                        ),
+                        prefer_caption=True,
+                    )
+                    return
 
             links = await ctx.scraper.get_final_links(action.url)
             if not links:

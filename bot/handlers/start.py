@@ -14,12 +14,15 @@ from bot.database import (
     UserRepository,
 )
 from bot.plans import PAYMENT_TERMS
+from bot.scraper.flow import DirectExtractResult
+from bot.utils.formatting import build_premium_movie_caption, split_movie_actions
 from bot.utils.keyboards import (
     MOVIES_PER_PAGE,
     back_home_keyboard,
     home_keyboard,
     movie_detail_keyboard,
     movie_list_keyboard,
+    premium_direct_keyboard,
     premium_plans_keyboard,
 )
 from bot.utils.logger import LOG_FILE, get_logger
@@ -216,6 +219,32 @@ def register_start_handlers(app: Client, ctx: BotContext) -> None:
                         lines.extend(["", f"▶️ **WATCH ONLINE:** {watch[0].url}"])
                     caption = "\n".join(lines)[:1020]
                     kb = movie_detail_keyboard(detail.actions, back_cb="nav:home")
+
+                    status = await UserRepository.get_plan_status(user_id, ctx.config.free_daily_limit)
+                    if status.is_premium:
+                        primary, quality_actions, watch_online = split_movie_actions(detail.actions)
+                        if primary is not None:
+                            try:
+                                direct = await ctx.scraper.resolve_action_direct(primary.url)
+                            except Exception:
+                                direct = DirectExtractResult()
+                        else:
+                            direct = DirectExtractResult()
+                        seen_w = {w.url for w in direct.watch_links}
+                        for w in watch_online:
+                            if w.url not in seen_w and len(direct.watch_links) < 2:
+                                direct.watch_links.append(w)
+                                seen_w.add(w.url)
+                        if direct.telegram_links or direct.fast_dl_links or direct.watch_links:
+                            caption = build_premium_movie_caption(detail, direct)
+                            kb = premium_direct_keyboard(
+                                telegram_links=direct.telegram_links,
+                                fast_dl_links=direct.fast_dl_links,
+                                watch_links=direct.watch_links,
+                                quality_actions=quality_actions,
+                                back_cb="nav:home",
+                            )
+
                     if detail.poster_url:
                         await message.reply_photo(photo=detail.poster_url, caption=caption, reply_markup=kb, quote=True)
                     else:

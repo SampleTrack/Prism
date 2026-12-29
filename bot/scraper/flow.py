@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import re
 from urllib.parse import quote_plus, urlparse, urlunparse
@@ -14,6 +15,7 @@ from bot.scraper.parser import (
     MovieItem,
     extract_drivenext_generate_url,
     extract_meta_or_js_redirect,
+    is_scrapable_mirror,
     parse_category,
     parse_drivenext_links,
     parse_home,
@@ -98,6 +100,27 @@ def _rank_movies(movies: list[MovieItem], raw_query: str) -> list[MovieItem]:
         key=lambda m: _score_movie_match(m, core_query, target_year),
         reverse=True,
     )
+
+
+@dataclass
+class DirectExtractResult:
+    """Direct final links extracted in parallel for Premium users."""
+
+    telegram_links: list[FinalLink] = field(default_factory=list)
+    fast_dl_links: list[FinalLink] = field(default_factory=list)
+    watch_links: list[FinalLink] = field(default_factory=list)
+
+
+def _short_link_label(raw_label: str, url: str) -> str:
+    """Produce a clean short display name for a link."""
+    cleaned = re.sub(r"^[🤖⚡☁️🌐▶️]+\s*", "", raw_label or "").strip()
+    cleaned = re.sub(r"^(DL|Download)\s+", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = cleaned.strip("[]")
+    if not cleaned:
+        cleaned = urlparse(url).netloc.lower().removeprefix("www.") or "Link"
+    if len(cleaned) > 22:
+        cleaned = cleaned[:21].rstrip() + "…"
+    return cleaned
 
 
 class ScraperFlow:
@@ -222,6 +245,86 @@ class ScraperFlow:
         return []
 
     resolve_mirror_auto = get_mirror_page_links
+
+    async def _safe_resolve_mirror(self, mirror_url: str) -> list[FinalLink]:
+        try:
+            return await asyncio.wait_for(self.get_mirror_page_links(mirror_url), timeout=10.0)
+        except Exception as exc:
+            logger.debug("Direct resolve skipped for %s: %s", mirror_url, exc)
+            return []
+
+    async def resolve_action_direct(
+        self,
+        action_url: str,
+        *,
+        max_tg: int = 4,
+        max_fast: int = 4,
+        max_watch: int = 2,
+    ) -> DirectExtractResult:
+        """Skip intermediate steps: scrape action -> resolve all scrapable mirrors concurrently."""
+        base_links = await self.get_final_links(action_url)
+        scrapable = [link for link in base_links if is_scrapable_mirror(link.url)]
+
+        extracted: list[FinalLink] = []
+        if scrapable:
+            results = await asyncio.gather(
+                *(self._safe_resolve_mirror(link.url) for link in scrapable),
+                return_exceptions=True,
+            )
+            for res in results:
+                if isinstance(res, list):
+                    extracted.extend(res)
+
+        tg_list: list[FinalLink] = []
+        fast_list: list[FinalLink] = []
+        watch_list: list[FinalLink] = []
+        seen_urls: set[str] = set()
+
+        for item in extracted:
+            if item.url in seen_urls:
+                continue
+            seen_urls.add(item.url)
+            lower_label = item.label.lower()
+            lower_url = item.url.lower()
+            short = _short_link_label(item.label, item.url)
+
+            if (
+                item.label.startswith("🤖")
+                or "telegram" in lower_label
+                or "tgdl" in lower_label
+                or "filesgram" in lower_url
+                or "/tg/" in lower_url
+                or "t.me/" in lower_url
+            ):
+                if len(tg_list) < max_tg:
+                    tg_list.append(FinalLink(label=f"🤖 {short}", url=item.url))
+            elif "watch" in lower_label or "video player" in lower_label or "streamtape" in lower_url:
+                if len(watch_list) < max_watch:
+                    watch_list.append(FinalLink(label=f"▶️ {short}", url=item.url))
+            else:
+                if len(fast_list) < max_fast:
+                    fast_list.append(FinalLink(label=f"⚡ {short}", url=item.url))
+
+        # Fill remaining Fast DL or Watch slots from Tier 1/2 direct hosts if needed
+        for base in base_links:
+            if base.url in seen_urls:
+                continue
+            lower_url = base.url.lower()
+            if is_scrapable_mirror(base.url):
+                continue
+            seen_urls.add(base.url)
+            short = _short_link_label(base.label, base.url)
+            if "streamtape" in lower_url:
+                if len(watch_list) < max_watch:
+                    watch_list.append(FinalLink(label=f"▶️ {short}", url=base.url))
+            elif len(fast_list) < max_fast:
+                fast_list.append(FinalLink(label=f"⚡ {short}", url=base.url))
+
+        return DirectExtractResult(
+            telegram_links=tg_list,
+            fast_dl_links=fast_list,
+            watch_links=watch_list,
+        )
 
     async def close(self) -> None:
         await self.client.close()

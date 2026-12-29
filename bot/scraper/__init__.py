@@ -1,7 +1,7 @@
 """Async web scraping engine using httpx and BeautifulSoup."""
 
 from bot.scraper.client import ScraperClient, normalize_url
-from bot.scraper.flow import ScraperFlow
+from bot.scraper.flow import DirectExtractResult, ScraperFlow
 from bot.scraper.parser import (
     ActionLink,
     CategoryItem,
@@ -16,6 +16,7 @@ __all__ = [
     "ActionLink",
     "CategoryItem",
     "CategoryPage",
+    "DirectExtractResult",
     "FinalLink",
     "HomeData",
     "MovieDetail",
