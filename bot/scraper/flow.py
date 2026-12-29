@@ -53,7 +53,13 @@ def _extract_title_head(movie_title: str) -> str:
     return re.sub(r"[^\w\s]", " ", head).strip().lower()
 
 
-def _score_movie_match(movie: MovieItem, core_query: str, target_year: str | None) -> tuple[float, int]:
+def _score_movie_match(
+    movie: MovieItem,
+    core_query: str,
+    target_year: str | None,
+    orig_index: int,
+) -> tuple[int, int, int]:
+    """Return (accuracy_bucket, release_year, -orig_index) so latest of most accurate results come first."""
     title_lower = movie.title.lower()
     head = _extract_title_head(movie.title)
     core_lower = re.sub(r"[^\w\s]", " ", core_query).strip().lower()
@@ -67,25 +73,24 @@ def _score_movie_match(movie: MovieItem, core_query: str, target_year: str | Non
     elif core_lower in head:
         score += 80.0
 
-    # Whole-word matches
     for word in core_words:
         if re.search(rf"\b{re.escape(word)}\b", head):
             score += 35.0
         elif re.search(rf"\b{re.escape(word)}\b", title_lower):
             score += 15.0
 
-    # Year match boost (e.g. "King 2026" -> "King (2026)")
     if target_year and target_year in title_lower:
         score += 90.0
 
-    # Fuzzy similarity against core movie name
     if core_lower and head:
         score += SequenceMatcher(None, core_lower, head).ratio() * 50.0
 
-    # Prefer newer releases slightly on tie
     year_match = re.search(r"\b(19\d{2}|20\d{2})\b", title_lower)
     year_num = int(year_match.group(1)) if year_match else 0
-    return (score, year_num)
+
+    # Group into 20-point accuracy buckets so equally accurate matches sort by latest year & latest upload
+    accuracy_bucket = int(score // 20)
+    return (accuracy_bucket, year_num, -orig_index)
 
 
 def _rank_movies(movies: list[MovieItem], raw_query: str) -> list[MovieItem]:
@@ -95,11 +100,12 @@ def _rank_movies(movies: list[MovieItem], raw_query: str) -> list[MovieItem]:
     core_query = re.sub(r"\b(19|20)\d{2}\b", " ", cleaned)
     core_query = re.sub(r"\s+", " ", core_query).strip() or cleaned
 
-    return sorted(
-        movies,
-        key=lambda m: _score_movie_match(m, core_query, target_year),
+    indexed = list(enumerate(movies))
+    indexed.sort(
+        key=lambda pair: _score_movie_match(pair[1], core_query, target_year, pair[0]),
         reverse=True,
     )
+    return [m for _, m in indexed]
 
 
 @dataclass
