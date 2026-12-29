@@ -59,9 +59,8 @@ def format_direct_links_section(direct: DirectExtractResult, *, budget: int = 56
     return "\n".join(s for s in sections if s)
 
 
-def build_premium_movie_caption(detail: MovieDetail, direct: DirectExtractResult) -> str:
-    """Build Movie Detail caption with direct Telegram, Fast DL, and Watch links within 1020 chars."""
-    links_block = format_direct_links_section(direct, budget=520)
+def build_premium_movie_caption(detail: MovieDetail, direct: DirectExtractResult | None = None) -> str:
+    """Build Movie Detail caption showing only movie details within 1020 chars."""
     header = f"🎬 **{detail.title}**"
 
     info_lines: list[str] = []
@@ -73,14 +72,11 @@ def build_premium_movie_caption(detail: MovieDetail, direct: DirectExtractResult
     story = detail.info.get("Story")
     parts = [header, "", *info_lines]
     if story:
-        base_len = len("\n".join(parts)) + (len(links_block) + 2 if links_block else 0)
+        base_len = len("\n".join(parts))
         avail = 1000 - base_len
         if avail > 45:
             trimmed = story if len(story) <= avail else story[: avail - 3].rstrip() + "..."
             parts.append(f"**Story:** {trimmed}")
-
-    if links_block:
-        parts.extend(["", links_block])
 
     caption = "\n".join(parts)
     if len(caption) > 1020:
@@ -93,19 +89,15 @@ def build_premium_action_caption(
     action_label: str,
     direct: DirectExtractResult,
 ) -> str:
-    """Build caption for 1080p / quality button direct extraction."""
-    links_block = format_direct_links_section(direct, budget=780)
+    """Build clean caption for 1080p / quality button direct extraction."""
+    has_links = bool(direct.telegram_links or direct.fast_dl_links or direct.watch_links)
+    status_line = "👑 **Choose a download button below:**" if has_links else "No direct links found for this option."
     lines = [
         f"🎬 **{movie_title}**",
         "",
         f"🎞 **Quality:** `{action_label}`",
-        "👑 **Premium Direct Links:**",
+        status_line,
     ]
-    if links_block:
-        lines.extend(["", links_block])
-    else:
-        lines.append("\nNo direct links found for this option.")
-
     caption = "\n".join(lines)
     if len(caption) > 1020:
         caption = caption[:1017].rstrip() + "..."
